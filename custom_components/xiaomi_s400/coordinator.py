@@ -20,12 +20,16 @@ from homeassistant.components import bluetooth
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_ADDRESS, CONF_NAME
 from homeassistant.core import CALLBACK_TYPE, HomeAssistant, callback
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.event import async_track_time_interval
+from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
 
 from .const import (
     AFTER_FINAL_GRACE,
     AFTER_READ_DELAY,
+    CLOCK_SYNC_TIMEOUT,
+    CLOCK_TOLERANCE,
     CONF_MODE,
     FIRMWARE_READ_INTERVAL,
     HEART_RATE_MATCH_WINDOW,
@@ -39,6 +43,7 @@ from .const import (
     CONF_SEX,
     CONF_TOKEN,
     CONNECT_CHECK_INTERVAL,
+    DOMAIN,
     EVENT_MEASUREMENT,
     FAILURE_BACKOFF_MAX,
     FAILURE_BACKOFF_MIN,
@@ -55,6 +60,7 @@ from .const import (
     WEIGHT_MATCH_KG,
 )
 from .s400 import AuthError, BadTokenError, S400Session, ScaleEvent, UserProfile, compute
+from .s400.clock import ClockProfile
 from .s400.firmware import read_firmware_version
 from .s400.mibeacon import AdvReading, decode_advertisement
 from .s400.offline import StoredRecord
@@ -100,6 +106,7 @@ class Measurement:
     raw_fields: list[str] = field(default_factory=list)
     awaiting_heart_rate: bool = False
     awaiting_stored: bool = False
+    scale_time: int | None = None  # as reported by the scale, which may be wrong
 
 
 @dataclass
@@ -108,6 +115,7 @@ class ScaleState:
 
     firmware_version: str | None = None
     connected: bool = False
+    clock_wrong: bool = False
     on_scale: bool = False
     live_weight: float | None = None
     stable: bool = False
@@ -158,6 +166,11 @@ class S400Coordinator:
         self._last_data_by_source: dict[str, bytes] = {}
         self._stored_synced = False  # first read after start only fills sensors, no events
         self._seen_records: set[tuple[int, int]] = set()  # (user, timestamp)
+        self._last_full_read: float | None = None  # when every stored weigh-in was last seen
+        self._corrected: dict[str, float] = {}  # "user,scale time" -> real time, for a wrong clock
+        self._store: Store[dict[str, float]] = Store(hass, 1, f"{DOMAIN}.{entry.entry_id}")
+        self._account_id: str | None = None  # never log it
+        self._sync_request: asyncio.Future[None] | None = None
         self._stopping = False
         self.mode: str = entry.options.get(CONF_MODE, MODE_LIVE)
         # After-weigh-in mode: when to connect and read the stored records (None = nothing to read).
@@ -195,6 +208,7 @@ class S400Coordinator:
     # ---- lifecycle -------------------------------------------------------
 
     async def async_start(self) -> None:
+        self._corrected = await self._store.async_load() or {}
         self._unsub.append(
             bluetooth.async_register_callback(
                 self.hass,
@@ -217,6 +231,8 @@ class S400Coordinator:
 
     async def async_stop(self) -> None:
         self._stopping = True
+        if self._sync_request and not self._sync_request.done():
+            self._sync_request.set_exception(HomeAssistantError("The scale integration was stopped"))
         for unsub in self._unsub:
             unsub()
         self._unsub.clear()
@@ -278,11 +294,131 @@ class S400Coordinator:
             return
         if time.monotonic() < self._next_attempt:
             return
-        if self.mode == MODE_AFTER and (self._read_due is None or time.monotonic() < self._read_due):
+        if not self._sync_pending and self.mode == MODE_AFTER and (self._read_due is None or time.monotonic() < self._read_due):
             return
         _LOGGER.debug("Connecting to %s", self.address)
         self._task = self.entry.async_create_background_task(
             self.hass, self._async_session(device), f"{self.address} S400 session"
+        )
+
+    # ---- clock -----------------------------------------------------------
+
+    @property
+    def _sync_pending(self) -> bool:
+        return self._sync_request is not None and not self._sync_request.done()
+
+    def _clock_profile(self) -> ClockProfile:
+        """The profile to send along with the time, as the scale takes both or neither."""
+        if len(self.persons) != 1:
+            # A message for several people is untested, and one for a single person could replace the others.
+            raise HomeAssistantError(
+                translation_domain=DOMAIN,
+                translation_key="clock_no_person" if not self.persons else "clock_many_persons",
+            )
+        person = next(iter(self.persons.values()))
+        if (weight := self._last_weight(person)) is None:
+            raise HomeAssistantError(translation_domain=DOMAIN, translation_key="clock_no_weight")
+        return ClockProfile(
+            uid=person.profile_id or 1,
+            male=person.sex == "male",
+            age=person.profile.age_years,
+            height_cm=person.height,
+            weight_kg=weight,
+        )
+
+    async def async_sync_clock(self) -> None:
+        """Set the scale's clock. Waits for the scale to be awake; raises if it doesn't work out."""
+        if self._sync_pending:
+            raise HomeAssistantError(translation_domain=DOMAIN, translation_key="clock_busy")
+        if self.state.on_scale:
+            raise HomeAssistantError(translation_domain=DOMAIN, translation_key="clock_on_scale")
+        self._clock_profile()  # fail now rather than once connected
+        request = self._sync_request = self.hass.loop.create_future()
+        try:
+            # The time has to be the first message after login, so start a new connection.
+            if self._task and not self._task.done():
+                self._task.cancel()
+                await asyncio.wait([self._task])
+            self._next_attempt = 0.0
+            self._async_tick()
+            async with asyncio.timeout(CLOCK_SYNC_TIMEOUT):
+                await request
+        except TimeoutError as err:
+            raise HomeAssistantError(translation_domain=DOMAIN, translation_key="clock_timeout") from err
+        finally:
+            self._sync_request = None
+
+    async def _async_send_clock(self, session: S400Session) -> None:
+        request = self._sync_request
+        if request is None or request.done():
+            return
+        try:
+            await session.sync_clock(int(dt_util.utcnow().timestamp()), self._clock_profile(), self._account_id)
+        except HomeAssistantError as err:
+            if not request.done():
+                request.set_exception(err)
+            return
+        except (BleakError, TimeoutError, RuntimeError, ValueError) as err:
+            _LOGGER.warning("Setting the clock of %s failed: %s", self.address, err)
+            if not request.done():
+                request.set_exception(
+                    HomeAssistantError(
+                        translation_domain=DOMAIN,
+                        translation_key="clock_failed",
+                        translation_placeholders={"error": str(err) or type(err).__name__},
+                    )
+                )
+            return
+        _LOGGER.info("Set the clock of %s", self.address)
+        self.state.clock_wrong = False
+        self._notify()
+        if not request.done():
+            request.set_result(None)
+
+    def _corrected_time(self, record: StoredRecord) -> float:
+        return self._corrected.get(f"{record.user},{record.timestamp}", record.timestamp)
+
+    @callback
+    def _correct_times(self, records: list[StoredRecord]) -> None:
+        """Give weigh-ins made with a wrong clock the current time, or they'd be taken for old ones.
+
+        The scale returns every stored weigh-in each time. One that wasn't there at the previous read
+        was made since, so a time before that read (or in the future) can't be right.
+        """
+        if self._last_full_read is None:
+            return
+        now = dt_util.utcnow().timestamp()
+        last = self.state.last_measurement
+        new = [r for r in records if (r.user, r.timestamp) not in self._seen_records]
+        wrong = [
+            r for r in new
+            if not self._last_full_read - CLOCK_TOLERANCE <= r.timestamp <= now + CLOCK_TOLERANCE
+            and not self._is_last(r, last)
+            and f"{r.user},{r.timestamp}" not in self._corrected
+        ]
+        if new:
+            self.state.clock_wrong = bool(wrong) or (self.state.clock_wrong and all(self._is_last(r, last) for r in new))
+        if not wrong:
+            return
+        _LOGGER.warning(
+            "The clock of %s is wrong, probably after a battery change; using the current time for %d weigh-in(s)."
+            " Press the Sync clock button to fix it", self.address, len(wrong),
+        )
+        wrong.sort(key=lambda r: r.timestamp)
+        for age, record in enumerate(reversed(wrong)):
+            self._corrected[f"{record.user},{record.timestamp}"] = now - age
+        current = {f"{r.user},{r.timestamp}" for r in records}
+        self._corrected = {k: v for k, v in self._corrected.items() if k in current}
+        self._store.async_delay_save(lambda: self._corrected, 1)
+
+    @staticmethod
+    def _is_last(record: StoredRecord, last: Measurement | None) -> bool:
+        """Whether this is the stored version of the weigh-in we just saw live."""
+        return (
+            last is not None
+            and last.weight_kg is not None
+            and abs(last.weight_kg - record.weight_kg) < 0.15
+            and abs((last.scale_time or last.measured_at.timestamp()) - record.timestamp) < STORED_MATCH_WINDOW
         )
 
     # ---- session ---------------------------------------------------------
@@ -318,6 +454,7 @@ class S400Coordinator:
 
             await session.login()
             self._failure_backoff = FAILURE_BACKOFF_MIN
+            await self._async_send_clock(session)
             if self.mode == MODE_AFTER:
                 _LOGGER.debug("Logged in to %s, reading stored weigh-ins", self.address)
                 if await self._async_read_stored(session):
@@ -342,6 +479,10 @@ class S400Coordinator:
             next_delay = FAILURE_BACKOFF_MAX
             _LOGGER.error("S400 %s rejected the login token. Re-extract it and reconfigure.", self.address)
             self.state.last_error = "bad_token"
+            if self._sync_pending and self._sync_request:
+                self._sync_request.set_exception(
+                    HomeAssistantError(translation_domain=DOMAIN, translation_key="clock_bad_token")
+                )
             self.entry.async_start_reauth(self.hass)
         except (AuthError, BleakError, TimeoutError) as err:
             _LOGGER.debug("S400 session with %s failed: %s", self.address, err)
@@ -360,7 +501,8 @@ class S400Coordinator:
                     await client.disconnect()
                 except Exception:  # noqa: BLE001
                     pass
-            delay = next_delay
+            # Someone is waiting for the clock to be set: don't back off for long.
+            delay = min(next_delay, FAILURE_BACKOFF_MIN) if self._sync_pending else next_delay
             self._next_attempt = time.monotonic() + delay
             _LOGGER.debug("Next connection attempt in >= %.0f s", delay)
             self.state.connected = False
@@ -419,7 +561,12 @@ class S400Coordinator:
             return
         measured_at = dt_util.utcnow()
         if event.timestamp and event.timestamp > 1_600_000_000:
-            measured_at = dt_util.utc_from_timestamp(event.timestamp)
+            offset = abs(event.timestamp - measured_at.timestamp())
+            self.state.clock_wrong = offset > CLOCK_TOLERANCE
+            if not self.state.clock_wrong:
+                measured_at = dt_util.utc_from_timestamp(event.timestamp)
+        elif event.timestamp is not None:
+            self.state.clock_wrong = True
 
         measurement = Measurement(
             profile_id=event.profile_id,
@@ -428,6 +575,7 @@ class S400Coordinator:
             impedance_low_ohm=event.impedance_low_ohm,
             measured_at=measured_at,
             raw_fields=event.fields,
+            scale_time=event.timestamp,
         )
         person = self.persons.get(event.profile_id) if event.profile_id is not None else None
         if person is None:
@@ -529,7 +677,12 @@ class S400Coordinator:
         except (BleakError, TimeoutError, RuntimeError) as err:
             _LOGGER.debug("Reading stored weigh-ins from %s failed: %s", self.address, err)
         else:
+            self._account_id = session.account_id or self._account_id
+            self._correct_times(records)
             self._apply_records(records, fire=self._stored_synced)
+            expected = getattr(session, "last_offline_expected", None)
+            if expected is not None and len(records) >= expected:
+                self._last_full_read = dt_util.utcnow().timestamp()
             self._stored_synced = True
             ok = True
         if (m := self.state.last_measurement) and m.awaiting_stored:
@@ -541,18 +694,13 @@ class S400Coordinator:
     def _apply_records(self, records: list[StoredRecord], fire: bool) -> None:
         """Merge the scale's own evaluation into matching measurements; backfill missed weigh-ins."""
         last = self.state.last_measurement
-        for record in sorted(records, key=lambda r: r.timestamp):
+        for record in sorted(records, key=self._corrected_time):
             key = (record.user, record.timestamp)
             if key in self._seen_records:
                 continue
             self._seen_records.add(key)
             _LOGGER.debug("Stored weigh-in %s", record.raw)
-            if (
-                last is not None
-                and last.weight_kg is not None
-                and abs(last.weight_kg - record.weight_kg) < 0.15
-                and abs(last.measured_at.timestamp() - record.timestamp) < STORED_MATCH_WINDOW
-            ):
+            if last is not None and self._is_last(record, last):
                 last.body = {**last.body, **record.body}
                 if last.heart_rate is None and record.heart_rate is not None:
                     last.heart_rate = record.heart_rate
@@ -565,7 +713,7 @@ class S400Coordinator:
             if person is None:
                 continue
             current = self.person_measurements.get(person.subentry_id)
-            if current is not None and current.measured_at.timestamp() >= record.timestamp:
+            if current is not None and current.measured_at.timestamp() >= self._corrected_time(record):
                 continue
             measurement = self._record_measurement(record, person)
             self.person_measurements[person.subentry_id] = measurement
@@ -573,10 +721,9 @@ class S400Coordinator:
                 self._fire(measurement, person, stored=self.mode != MODE_AFTER or self._is_old(record))
         self._notify()
 
-    @staticmethod
-    def _is_old(record: StoredRecord) -> bool:
+    def _is_old(self, record: StoredRecord) -> bool:
         """A record from before the last few minutes: backfilled rather than just measured."""
-        return dt_util.utcnow().timestamp() - record.timestamp > 600
+        return dt_util.utcnow().timestamp() - self._corrected_time(record) > 600
 
     def _record_measurement(self, record: StoredRecord, person: Person | None = None) -> Measurement:
         measurement = Measurement(
@@ -584,7 +731,8 @@ class S400Coordinator:
             weight_kg=record.weight_kg,
             impedance_ohm=record.impedance_ohm,
             impedance_low_ohm=record.impedance_low_ohm,
-            measured_at=dt_util.utc_from_timestamp(record.timestamp),
+            measured_at=dt_util.utc_from_timestamp(self._corrected_time(record)),
+            scale_time=record.timestamp,
             body=dict(record.body),
             raw_fields=[str(v) for v in record.raw],
             heart_rate=record.heart_rate,

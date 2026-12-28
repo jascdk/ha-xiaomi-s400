@@ -43,6 +43,13 @@ DESCRIPTIONS = (
         entity_category=EntityCategory.DIAGNOSTIC,
         value_fn=lambda s: s.connected,
     ),
+    S400BinaryDescription(
+        key="clock_wrong",
+        translation_key="clock_wrong",
+        device_class=BinarySensorDeviceClass.PROBLEM,
+        entity_category=EntityCategory.DIAGNOSTIC,
+        value_fn=lambda s: s.clock_wrong,
+    ),
 )
 
 

@@ -66,6 +66,12 @@ def mask_account_id(plaintext: bytes) -> bytes:
     return _ACCOUNT_ID.sub(lambda m: m[1] + b"0" * len(m[2]) + m[3], plaintext)
 
 
+def find_account_id(plaintext: bytes) -> str | None:
+    """The Xiaomi account ID in stored records. Keep it out of logs and sensors."""
+    match = _ACCOUNT_ID.search(plaintext)
+    return match[2].decode() if match and int(match[2]) else None
+
+
 def _div10(v: int) -> float:
     return round(v / 10, 1)
 

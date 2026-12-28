@@ -7,15 +7,17 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
 from .auth import NotifyHub, login
+from .clock import OP_HELLO, ClockProfile, build_hello, build_sync
 from .crypto import SessionKeys, decrypt_cmtp, encrypt_for_device
 from .miot import OP_ACTION_REPLY, OP_EVENT, MiotMessage, parse_message
-from .offline import EIID_COUNT, EIID_RECORDS, SIID_OFFLINE, StoredRecord, build_request, mask_account_id, parse_records
+from .offline import EIID_COUNT, EIID_RECORDS, SIID_OFFLINE, StoredRecord, build_request, find_account_id, mask_account_id, parse_records
 from .parcel import CHUNK, LOST_WAIT, FrameBuffer, write, write_frames
-from .protocol import AVCTP, AVDTP, CMTP, RCV_OK, RCV_RDY, UPNP, VEND1A, VEND1C
+from .protocol import AVCTP, AVDTP, CMTP, RCV_INLINE_OK, RCV_OK, RCV_RDY, UPNP, VEND1A, VEND1C
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -104,11 +106,14 @@ class CmtpAssembler:
 
     Header: 00 00 00 SS LL LL  -> reply RCV_RDY, expect LL data frames
     Data:   NN NN <payload>    -> once all have arrived, in any order, reply RCV_OK
+    Inline: 00 00 02 SS <payload> -> short messages without a header, reply RCV_INLINE_OK
+                                  (only while setting the clock; otherwise ignored, as before)
     """
 
     def __init__(self) -> None:
         self.buffer = FrameBuffer()
         self.parcel_type: int | None = None
+        self.accept_inline = False
 
     def feed(self, data: bytes) -> tuple[bytes | None, bytes | None]:
         """Return (ack_to_write, complete_ciphertext)."""
@@ -116,6 +121,9 @@ class CmtpAssembler:
             self.buffer.start(int.from_bytes(data[4:6], "little"))
             self.parcel_type = data[3]
             return RCV_RDY, None
+        if self.accept_inline and len(data) > 4 and data[:3] == b"\x00\x00\x02":
+            self.parcel_type = data[3]
+            return RCV_INLINE_OK, data[4:]
         if len(data) >= 2 and (full := self.buffer.add(data)) is not None:
             return RCV_OK, full
         return None, None
@@ -134,6 +142,7 @@ class S400Session:
         self.disconnected = False
         self._tx_counter = 1
         self._tid = 1
+        self.account_id: str | None = None  # from stored records; never log it
 
     async def login(self) -> None:
         for uuid in NOTIFY_UUIDS:
@@ -181,11 +190,12 @@ class S400Session:
             if plaintext is None:
                 _LOGGER.warning("Failed to decrypt CMTP message %s", full.hex())
                 continue
+            self.account_id = find_account_id(plaintext) or self.account_id
             plaintext = mask_account_id(plaintext)
             _LOGGER.debug("plaintext %s", plaintext.hex(" "))
             return parse_payload(plaintext)
 
-    async def send(self, plaintext: bytes, timeout: float = 5.0) -> None:
+    async def send(self, plaintext: bytes, timeout: float = 5.0, private: bool = False) -> None:
         """Encrypt a MIoT message and send it as a parcel on 0x1A."""
         assert self.keys is not None
         payload = encrypt_for_device(self.keys, self._tx_counter, plaintext)
@@ -196,12 +206,37 @@ class S400Session:
         q = self.hub.queue(VEND1A)
         while not q.empty():
             q.get_nowait()
-        _LOGGER.debug("send plaintext %s", plaintext.hex(" "))
+        _LOGGER.debug("send plaintext %s", f"({len(plaintext)} bytes, private)" if private else plaintext.hex(" "))
         await write(self.client, VEND1A, bytes([0, 0, 0, ptype]) + count.to_bytes(2, "little"))
         if (rdy := await asyncio.wait_for(q.get(), timeout)) != RCV_RDY:
             raise TimeoutError(f"expected RCV_RDY on 0x1A, got {rdy.hex()}")
         if (ok := await write_frames(self.client, VEND1A, q, payload, timeout)) != RCV_OK:
             raise TimeoutError(f"expected RCV_OK on 0x1A, got {ok.hex()}")
+
+    async def sync_clock(self, timestamp: int, profile: ClockProfile, account_id: str | None = None) -> None:
+        """Set the scale's clock and user profile. Must come right after login, before other messages."""
+        self._assembler.accept_inline = True
+        try:
+            self._tx_counter = 0
+            await self.send(build_hello(2))
+            await self._wait_reply(lambda e: len(e.plaintext) >= 5 and e.plaintext[2:5] == bytes([2, 0, OP_HELLO]))
+            await self.send(build_sync(3, timestamp, profile, account_id), private=True)
+            reply = await self._wait_reply(lambda e: e.type == "action_reply" and e.miot is not None and e.miot.tid == 3)
+        finally:
+            self._assembler.accept_inline = False
+            self._tid = 4
+        assert reply.miot is not None
+        if reply.miot.code != 0:
+            raise RuntimeError(f"the scale refused the time (code {reply.miot.code})")
+
+    async def _wait_reply(self, match: Callable[[ScaleEvent], bool], timeout: float = 10.0) -> ScaleEvent:
+        """Wait for one reply, keeping other events for next_event()."""
+        deadline = asyncio.get_running_loop().time() + timeout
+        while (event := await self._read_event(deadline)) is not None:
+            if match(event):
+                return event
+            self._pending.append(event)
+        raise TimeoutError("no reply from the scale")
 
     async def request_offline_data(self, timeout: float = 10.0) -> list[StoredRecord]:
         """Read the weigh-ins stored on the scale without acknowledging (deleting) them.
