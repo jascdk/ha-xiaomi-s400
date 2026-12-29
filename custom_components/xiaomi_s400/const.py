@@ -53,6 +53,11 @@ CONNECT_CHECK_INTERVAL = timedelta(seconds=5)
 # Read the scale's firmware version at most this often.
 FIRMWARE_READ_INTERVAL = 3600.0
 
+# A new weigh-in whose time is further off than this means the scale's clock is wrong.
+CLOCK_TOLERANCE = 600
+# After pressing "Sync clock", wait this long for the scale to wake up and accept the time.
+CLOCK_SYNC_TIMEOUT = 90.0
+
 EVENT_MEASUREMENT = f"{DOMAIN}_measurement"
 
 # Heart rate only comes in the advertisement after the measurement; wait this long for it.

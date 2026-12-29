@@ -165,6 +165,14 @@
       },
       "connected": {
         "name": "Connected"
+      },
+      "clock_wrong": {
+        "name": "Clock wrong"
+      }
+    },
+    "button": {
+      "sync_clock": {
+        "name": "Sync clock"
       }
     },
     "sensor": {
@@ -256,6 +264,32 @@
       "fat_mass": {
         "name": "Fat mass"
       }
+    }
+  },
+  "exceptions": {
+    "clock_no_person": {
+      "message": "Add a person first: the scale only accepts the time together with a user profile."
+    },
+    "clock_many_persons": {
+      "message": "Setting the clock is only supported with one person, because it could overwrite the other profiles on the scale. Open the scale in the Xiaomi Home app instead."
+    },
+    "clock_no_weight": {
+      "message": "No weight is known for this person yet. Weigh in once first."
+    },
+    "clock_busy": {
+      "message": "The clock is already being set."
+    },
+    "clock_on_scale": {
+      "message": "Step off the scale first."
+    },
+    "clock_timeout": {
+      "message": "Couldn't reach the scale. Tap it with your foot to wake it, then try again."
+    },
+    "clock_failed": {
+      "message": "The scale didn't accept the time: {error}"
+    },
+    "clock_bad_token": {
+      "message": "The scale rejected the login token."
     }
   }
 }
