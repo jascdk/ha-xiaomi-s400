@@ -69,9 +69,9 @@ class FakeScale:
         self.never: set[int] = set()  # frame numbers that never arrive
         self.lose_app_frame: int | None = None  # report this frame of the app's next 0x1A parcel lost, once
         self.firmware: bytes | None = b"2.1.1_0006"  # None: reading it fails
-        self.sync_message: bytes | None = None  # the clock message, once received
-        self.sync_code = 0  # its result; None: no reply
-        self.inline_acks = 0
+        self.clock: int | None = None  # set through property 2.3
+        self.battery = 0  # property 12.1
+        self.property_code = 0  # result of reading or writing those; None: no reply
         self.on_message: Callable[[bytes], None] | None = self._answer_offline
 
     async def start_notify(self, uuid: str, cb: Callable[[Any, bytearray], None]) -> None:
@@ -157,8 +157,6 @@ class FakeScale:
             for f in frames(self.cmtp_out[0]):
                 if f[0] in wanted and f[0] not in self.never:
                     self._notify(CMTP, f)
-        elif uuid == CMTP and data == b"\x00\x00\x03\x00":
-            self.inline_acks += 1
         elif uuid == CMTP and data == RCV_OK and self.cmtp_out:
             self.cmtp_out.pop(0)
             self._send_header()
@@ -168,13 +166,18 @@ class FakeScale:
             self._notify(CMTP, bytes([0, 0, 0, 0x06, len(frames(self.cmtp_out[0])), 0]))
 
     def _answer_offline(self, msg: bytes) -> None:
-        if msg[4] == 0xF0:
-            self.send_inline(msg)
-            return
-        if msg[4:7] == b"\x05\x0d\x01":
-            self.sync_message = msg
-            if self.sync_code is not None:
-                self.send_inline(b"\x08\x20" + msg[2:4] + b"\x06" + self.sync_code.to_bytes(2, "little", signed=True) + b"\x00")
+        if msg[4] in (0x00, 0x02):
+            if self.property_code is None:
+                return
+            assert msg[5] == 1 and msg[0] == len(msg)
+            reply = msg[2:4] + bytes([msg[4] + 1, 1]) + msg[6:9] + self.property_code.to_bytes(2, "little", signed=True)
+            if self.property_code == 0 and msg[4] == 0x00:
+                assert msg[6:11] == b"\x02\x03\x00\x04\x50"
+                self.clock = int.from_bytes(msg[11:], "little")
+            elif self.property_code == 0:
+                assert msg[6:] == b"\x0c\x01\x00"
+                reply += b"\x01\x10" + bytes([self.battery])
+            self.send_plaintext(bytes([len(reply) + 2, 0x20]) + reply)
             return
         if msg[4:6] != b"\x05\x09":
             return
@@ -184,14 +187,6 @@ class FakeScale:
         self.send_plaintext(miot_event(9, 2, 3, bytes([count]), 0x1))
         if self.stored:
             self.send_plaintext(miot_event(9, 1, 1, self.stored.encode(), 0xA))
-
-    def send_inline(self, plaintext: bytes) -> None:
-        """Short replies come in one write, without a header."""
-        it = self.iter.to_bytes(2, "little")
-        self.iter += 1
-        nonce = self.keys.dev_iv + bytes(4) + it + bytes(2)
-        ct = AESCCM(self.keys.dev_key, tag_length=4).encrypt(nonce, plaintext, None)
-        self._notify(CMTP, b"\x00\x00\x02\x00" + it + ct)
 
     def send_csv(self, csv: str) -> None:
         self.send_plaintext(csv_plaintext(csv))

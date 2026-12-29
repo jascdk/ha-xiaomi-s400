@@ -168,6 +168,9 @@
       },
       "clock_wrong": {
         "name": "Forkert ur"
+      },
+      "battery_low": {
+        "name": "Batteri"
       }
     },
     "button": {
@@ -267,15 +270,6 @@
     }
   },
   "exceptions": {
-    "clock_no_person": {
-      "message": "Tilføj en person først: vægten tager kun imod tiden sammen med en brugerprofil."
-    },
-    "clock_many_persons": {
-      "message": "Uret kan kun indstilles med én person, fordi det ellers kan overskrive de andre profiler på vægten. Åbn i stedet vægten i Xiaomi Home-appen."
-    },
-    "clock_no_weight": {
-      "message": "Der er endnu ingen kendt vægt for personen. Vej dig én gang først."
-    },
     "clock_busy": {
       "message": "Uret er allerede ved at blive indstillet."
     },

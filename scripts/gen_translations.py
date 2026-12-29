@@ -91,9 +91,6 @@ T = {
         "male": "Male",
         "female": "Female",
         "exceptions": {
-            "clock_no_person": "Add a person first: the scale only accepts the time together with a user profile.",
-            "clock_many_persons": "Setting the clock is only supported with one person, because it could overwrite the other profiles on the scale. Open the scale in the Xiaomi Home app instead.",
-            "clock_no_weight": "No weight is known for this person yet. Weigh in once first.",
             "clock_busy": "The clock is already being set.",
             "clock_on_scale": "Step off the scale first.",
             "clock_timeout": "Couldn't reach the scale. Tap it with your foot to wake it, then try again.",
@@ -104,7 +101,7 @@ T = {
             "on_scale": "On scale", "stable": "Stable", "connected": "Connected",
             "live_weight": "Live weight", "weight": "Weight", "impedance": "Impedance",
             "impedance_low": "Impedance low", "profile_id": "Profile ID", "heart_rate": "Heart rate",
-            "last_measurement": "Last measurement", "last_error": "Last error", "sync_clock": "Sync clock", "clock_wrong": "Clock wrong",
+            "last_measurement": "Last measurement", "last_error": "Last error", "sync_clock": "Sync clock", "clock_wrong": "Clock wrong", "battery_low": "Battery",
             "raw_final": "Raw final frame", "firmware_version": "Firmware version", "bmi": "BMI", "fat_percent": "Body fat",
             "water_percent": "Water", "protein_percent": "Protein", "muscle_mass": "Muscle mass",
             "bone_mass": "Bone mass", "visceral_fat": "Visceral fat", "bmr": "Basal metabolism",
@@ -162,9 +159,6 @@ T = {
         "male": "Mężczyzna",
         "female": "Kobieta",
         "exceptions": {
-            "clock_no_person": "Najpierw dodaj osobę: waga przyjmuje czas tylko razem z profilem użytkownika.",
-            "clock_many_persons": "Ustawianie zegara działa tylko przy jednej osobie, bo mogłoby nadpisać inne profile na wadze. Zamiast tego otwórz wagę w aplikacji Xiaomi Home.",
-            "clock_no_weight": "Waga tej osoby nie jest jeszcze znana. Najpierw zważ się raz.",
             "clock_busy": "Zegar jest już ustawiany.",
             "clock_on_scale": "Najpierw zejdź z wagi.",
             "clock_timeout": "Nie udało się połączyć z wagą. Dotknij jej stopą, żeby ją wybudzić, i spróbuj ponownie.",
@@ -175,7 +169,7 @@ T = {
             "on_scale": "Na wadze", "stable": "Stabilny pomiar", "connected": "Połączona",
             "live_weight": "Waga na żywo", "weight": "Waga", "impedance": "Impedancja",
             "impedance_low": "Impedancja niska", "profile_id": "ID profilu", "heart_rate": "Tętno",
-            "last_measurement": "Ostatni pomiar", "last_error": "Ostatni błąd", "sync_clock": "Ustaw zegar", "clock_wrong": "Błędny zegar",
+            "last_measurement": "Ostatni pomiar", "last_error": "Ostatni błąd", "sync_clock": "Ustaw zegar", "clock_wrong": "Błędny zegar", "battery_low": "Bateria",
             "raw_final": "Surowa ramka końcowa", "firmware_version": "Wersja oprogramowania", "bmi": "BMI", "fat_percent": "Tłuszcz",
             "water_percent": "Woda", "protein_percent": "Białko", "muscle_mass": "Masa mięśni",
             "bone_mass": "Masa kości", "visceral_fat": "Tłuszcz trzewny", "bmr": "Podstawowa przemiana materii",
@@ -233,9 +227,6 @@ T = {
         "male": "Mand",
         "female": "Kvinde",
         "exceptions": {
-            "clock_no_person": "Tilføj en person først: vægten tager kun imod tiden sammen med en brugerprofil.",
-            "clock_many_persons": "Uret kan kun indstilles med én person, fordi det ellers kan overskrive de andre profiler på vægten. Åbn i stedet vægten i Xiaomi Home-appen.",
-            "clock_no_weight": "Der er endnu ingen kendt vægt for personen. Vej dig én gang først.",
             "clock_busy": "Uret er allerede ved at blive indstillet.",
             "clock_on_scale": "Træd ned fra vægten først.",
             "clock_timeout": "Kunne ikke få forbindelse til vægten. Væk den med et tryk med foden, og prøv igen.",
@@ -247,7 +238,7 @@ T = {
             "live_weight": "Live-vægt", "weight": "Vægt", "impedance": "Impedans",
             "impedance_low": "Impedans lav", "profile_id": "Profil-ID", "heart_rate": "Puls",
             "last_measurement": "Seneste måling", "last_error": "Seneste fejl", "sync_clock": "Synkroniser ur",
-            "clock_wrong": "Forkert ur",
+            "clock_wrong": "Forkert ur", "battery_low": "Batteri",
             "raw_final": "Rå slutdata", "firmware_version": "Firmwareversion", "bmi": "BMI", "fat_percent": "Fedtprocent",
             "water_percent": "Vand", "protein_percent": "Protein", "muscle_mass": "Muskelmasse",
             "bone_mass": "Knoglemasse", "visceral_fat": "Visceralt fedt", "bmr": "Hvilestofskifte",
@@ -257,7 +248,7 @@ T = {
     },
 }
 
-BINARY = {"on_scale", "stable", "connected", "clock_wrong"}
+BINARY = {"on_scale", "stable", "connected", "clock_wrong", "battery_low"}
 BUTTON = {"sync_clock"}
 
 
