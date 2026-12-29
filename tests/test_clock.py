@@ -187,6 +187,19 @@ async def test_button_errors(hass: HomeAssistant) -> None:
     assert await hass.config_entries.async_unload(entry.entry_id)
 
 
+async def test_new_person_uses_unassigned_weigh_in(hass: HomeAssistant) -> None:
+    """The scale doesn't know a new person yet, so their first weigh-in belongs to no one."""
+    entry, coordinator = await setup(hass)
+    coordinator._apply_records(parse_records(record(int(time.time()), 823, user=0)), fire=False)
+    assert coordinator.person_measurements == {}
+    scale = FakeScale(TOKEN)
+    with connected(scale):
+        await press(hass, entry)
+        await asyncio.sleep(0.2)
+    assert json.loads(scale.sync_message[scale.sync_message.index(b"{") :])["ud"][0]["wt"] == 823
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
 async def test_button_never_overwrites_several_profiles(hass: HomeAssistant) -> None:
     entry, _ = await setup(hass, (("Dave", 1, "male"), ("Asia", 2, "female")))
     with (
