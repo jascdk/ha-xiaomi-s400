@@ -316,7 +316,11 @@ class S400Coordinator:
                 translation_key="clock_no_person" if not self.persons else "clock_many_persons",
             )
         person = next(iter(self.persons.values()))
-        if (weight := self._last_weight(person)) is None:
+        weight = self._last_weight(person)
+        if weight is None and self.state.last_measurement:
+            # A new person has no weight until the scale recognises them, which may take this very sync.
+            weight = self.state.last_measurement.weight_kg
+        if weight is None:
             raise HomeAssistantError(translation_domain=DOMAIN, translation_key="clock_no_weight")
         return ClockProfile(
             uid=person.profile_id or 1,
