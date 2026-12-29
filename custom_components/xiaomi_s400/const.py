@@ -57,6 +57,8 @@ FIRMWARE_READ_INTERVAL = 3600.0
 CLOCK_TOLERANCE = 600
 # After pressing "Sync clock", wait this long for the scale to wake up and accept the time.
 CLOCK_SYNC_TIMEOUT = 90.0
+# Don't try to set the clock or read the battery for this long after the scale didn't answer.
+PROPERTY_RETRY_INTERVAL = 3600.0
 
 EVENT_MEASUREMENT = f"{DOMAIN}_measurement"
 

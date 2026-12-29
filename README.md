@@ -16,7 +16,7 @@ It logs in to the scale over Bluetooth instead of only listening to its broadcas
 - **Heart rate** (after-weigh-in mode), read from the scale's stored weigh-in.
 - **No command line needed.** Log in with the Xiaomi Home app by scanning a QR code during setup, and the scale's keys are fetched automatically.
 - **Link people to Home Assistant users**, so automations know whom to notify.
-- **Sync clock** button, for after a battery change, when the scale's clock is wrong. See [After changing the batteries](#after-changing-the-batteries).
+- **Sets the scale's clock** at every login, so it keeps working after a battery change, and warns when the batteries are low. See [Clock and battery](#clock-and-battery).
 - An event on every weigh-in, for automations.
 - English, Polish and Danish translations.
 
@@ -105,16 +105,16 @@ A weigh-in the scale didn't recognise (always the case in live mode, and sometim
 
 The token changes when the scale is reset or removed and re-added in Xiaomi Home. Home Assistant then asks you to re-authenticate, where you can log in by QR code again or paste the new token. You can also refresh the keys at any time from the integration's ⋮ menu → **Reconfigure**.
 
-## After changing the batteries
+## Clock and battery
 
-The scale can lose its clock. It may then stop broadcasting weigh-ins, and stores them with a wrong time.
+The scale loses its clock when the batteries are changed. It then stops broadcasting weigh-ins and heart rate, and stores weigh-ins with a wrong time. The integration sets the clock every time it logs in, so this normally fixes itself the next time the scale wakes up.
 
-- Weigh-ins with an impossible time get the current time instead of being taken for old ones, and **Clock wrong** turns on. This needs one complete read since Home Assistant started.
-- **Sync clock** sets the clock. Press it, then tap the scale with your foot to wake it. Don't weigh in at the same time.
+- **Sync clock** does it right away. Press it, then tap the scale with your foot to wake it.
+- A weigh-in stored before the clock was set gets the current time instead of being taken for an old one. This needs one complete read since Home Assistant started.
+- **Clock wrong** turns on only if the time is wrong and can't be set.
+- **Battery** turns on when the batteries are low. The scale only reports normal, low or critical, no percentage.
 
-The scale only takes the time together with a user profile, so the button also sends the person's sex, age, height and last weight. It only works with exactly one person configured: with several, it could overwrite the other profiles, so it refuses. Opening the scale in Xiaomi Home should also set the clock.
-
-> The button is new and has only been tested against a simulated scale. The message comes from a script tested by its author on firmware `2.1.1_0057`.
+> Setting the clock and reading the battery come from an analysis of firmware `2.1.1_0006`, and have only been tested against a simulated scale here.
 
 ## Entities
 
@@ -126,8 +126,9 @@ The scale only takes the time together with a user profile, so the button also s
 | On scale, Stable | binary sensors (live mode) |
 | Weight, Impedance, Impedance low, Heart rate, Profile ID, Last measurement | the last weigh-in from anyone |
 | Connected, Last error, Firmware version | diagnostic |
-| Clock wrong | diagnostic; on when a new weigh-in has a time that can't be right |
-| Sync clock | button; sets the scale's clock and the person's profile |
+| Battery | diagnostic; on when the batteries are low |
+| Clock wrong | diagnostic; on when the time is wrong and can't be set |
+| Sync clock | button; sets the scale's clock now |
 | Raw final frame | diagnostic, disabled by default |
 
 **One device per person**
@@ -206,7 +207,7 @@ Please attach a debug log when reporting issues. The integration leaves your Xia
 
 ## Credits
 
-- Setting the clock: message layout from [jaydeethree's s400_sync_time.py](https://gist.github.com/jaydeethree/5a379b912b8a0d530e7577c53eade7b7) and [faraga1/xiaomi-scale-s200-ble](https://github.com/faraga1/xiaomi-scale-s200-ble)
+- Setting the clock and reading the battery: wlcrs, [#6](https://github.com/snelstim/ha-xiaomi-s400/pull/6) and [#7](https://github.com/snelstim/ha-xiaomi-s400/pull/7)
 
 This is a fork of [nanocortex/ha-xiaomi-s400-live](https://github.com/nanocortex/ha-xiaomi-s400-live). It adds after-weigh-in mode with the scale's own body composition, body score, heart rate and body type, backfilling of missed weigh-ins, listening on every Bluetooth radio, QR-code login, Home Assistant person linking and a typed date-of-birth field, and renames the integration to `xiaomi_s400`.
 

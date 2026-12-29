@@ -1,11 +1,9 @@
-"""Setting the scale's clock, and weigh-ins made while it is wrong."""
+"""Setting the scale's clock, reading its battery, and weigh-ins made while it is wrong."""
 
 from __future__ import annotations
 
 import asyncio
 import json
-import logging
-import struct
 import time
 from unittest.mock import AsyncMock, patch
 
@@ -17,7 +15,7 @@ from homeassistant.util import dt as dt_util
 
 from custom_components.xiaomi_s400.const import EVENT_MEASUREMENT
 from custom_components.xiaomi_s400.s400 import S400Session
-from custom_components.xiaomi_s400.s400.clock import ClockProfile, build_hello, build_sync
+from custom_components.xiaomi_s400.s400.miot import build_get_property, build_set_property, parse_message
 from custom_components.xiaomi_s400.s400.offline import parse_records
 
 from .fake_scale import FakeScale
@@ -25,7 +23,6 @@ from .test_integration import ADDRESS, TOKEN_HEX, _entry, no_bluetooth  # noqa: 
 
 COORD = "custom_components.xiaomi_s400.coordinator."
 TOKEN = bytes.fromhex(TOKEN_HEX)
-PROFILE = ClockProfile(uid=1, male=True, age=30, height_cm=170, weight_kg=70.0)
 
 
 def record(ts: int, weight: int = 909, index: int = 7, user: int = 1, account: int = 1) -> str:
@@ -35,51 +32,36 @@ def record(ts: int, weight: int = 909, index: int = 7, user: int = 1, account: i
     )
 
 
-def reference_message(ts: int) -> bytes:
-    """The bytes the published script sends for its default profile, written out independently."""
-    profile = (
-        b'{"mid":"1234567890","uid":1,"uc":1,"ow":1,"hash":"00000000000000000000000000000000",'
-        b'"ud":[{"uid":1,"ut":1,"age":30,"sex":1,"hi":170,"wt":700,"time":0}]}'
-    )
-    body = bytes.fromhex("2003 00 05 0d01 05") + bytes.fromhex("01000230a700 0200011001")
-    body += bytes.fromhex("04000450") + struct.pack("<I", ts) + bytes.fromhex("0300010000")
-    body += bytes.fromhex("0500") + bytes([len(profile), 0xA0]) + profile
-    return bytes([len(body) + 1]) + body
+def test_property_messages() -> None:
+    assert build_set_property(7, 2, 3, 5, 1796600000) == bytes.fromhex("0f20 0700 00 01 02 0300 0450") + (1796600000).to_bytes(4, "little")
+    assert build_get_property(8, 12, 1) == bytes.fromhex("0920 0800 02 01 0c 0100")
+    written = parse_message(bytes.fromhex("0b20 0700 01 01 02 0300 0000")).properties[0]
+    assert (written.siid, written.piid, written.code) == (2, 3, 0)
+    read = parse_message(bytes.fromhex("0e20 0800 03 01 0c 0100 0000 0110 01")).properties[0]
+    assert (read.siid, read.piid, read.code, read.value) == (12, 1, 0, 1)
+    refused = parse_message(bytes.fromhex("0b20 0800 03 01 0c 0100 fcff")).properties[0]
+    assert (refused.code, refused.value) == (-4, None)
+    assert parse_message(bytes.fromhex("0820 0800 03 01 0c 01")) is None
 
 
-def test_messages_match_published_script() -> None:
-    assert build_hello(2) == bytes.fromhex("05200200f0")
-    assert build_sync(3, 1790000000, PROFILE) == reference_message(1790000000)
-
-
-def test_too_long_message_is_refused() -> None:
-    with pytest.raises(ValueError):
-        build_sync(3, 1790000000, PROFILE, "9" * 80)
-
-
-async def test_session_sync_then_read(caplog: pytest.LogCaptureFixture) -> None:
-    caplog.set_level(logging.DEBUG)
+async def test_session_properties() -> None:
     scale = FakeScale(TOKEN)
-    scale.stored = record(1790000000, account=6123456789)
+    scale.battery = 2
+    scale.stored = record(1790000000)
     session = S400Session(scale, TOKEN)
     await session.login()
-    await session.sync_clock(1790000001, PROFILE, "6123456789")
-    assert scale.app_in[0] == build_hello(2)
-    assert scale.sync_message == build_sync(3, 1790000001, PROFILE, "6123456789")
-    assert scale.inline_acks == 2
-    # The rest of the session still works, and learns the account ID without logging it.
+    scale.send_csv("612,0")  # someone steps on meanwhile: must not get lost
+    await session.sync_clock(1790000001)
+    assert scale.clock == 1790000001
+    assert await session.read_battery_level() == 2
     assert len(await session.request_offline_data()) == 1
-    assert session.account_id == "6123456789"
-    assert "6123456789" not in caplog.text and b"6123456789".hex(" ") not in caplog.text
-
-
-async def test_session_sync_refused() -> None:
-    scale = FakeScale(TOKEN)
-    scale.sync_code = -5
-    session = S400Session(scale, TOKEN)
-    await session.login()
+    assert (await session.next_event(1)).weight_kg == 61.2
+    scale.property_code = -4
     with pytest.raises(RuntimeError):
-        await session.sync_clock(1790000001, PROFILE)
+        await session.sync_clock(1790000002)
+    scale.property_code = None
+    with pytest.raises(TimeoutError):
+        await session.read_battery_level(timeout=0.1)
 
 
 async def setup(hass: HomeAssistant, persons=(("Dave", 1, "male"),), mode: str = "after"):
@@ -124,11 +106,16 @@ async def press(hass: HomeAssistant, entry) -> None:
     await hass.services.async_call("button", "press", {"entity_id": entity(hass, entry, "sync_clock")}, blocking=True)
 
 
+async def session_with(coordinator, scale: FakeScale) -> None:
+    coordinator._read_due = 0.0
+    with connected(scale):
+        await asyncio.wait_for(coordinator._async_session(object()), 5)
+
+
+@pytest.mark.parametrize("persons", [(), (("Dave", 1, "male"), ("Asia", 2, "female"))])
 @pytest.mark.parametrize("mode", ["after", "live"])
-async def test_button_sets_clock(hass: HomeAssistant, mode: str) -> None:
-    entry, coordinator = await setup(hass, mode=mode)
-    dave = next(iter(entry.subentries))
-    coordinator.restored_weights = {dave: 90.9}
+async def test_button_sets_clock(hass: HomeAssistant, mode: str, persons) -> None:
+    entry, coordinator = await setup(hass, persons, mode=mode)
     coordinator._read_due = None
     coordinator.state.clock_wrong = True
     first, scale = FakeScale(TOKEN), FakeScale(TOKEN)
@@ -136,33 +123,24 @@ async def test_button_sets_clock(hass: HomeAssistant, mode: str) -> None:
         # Already connected and idle: the button has to start a new connection.
         with connected(first):
             coordinator._async_tick()
-            for _ in range(100):
+            for _ in range(200):
                 await asyncio.sleep(0.01)
-                if first.app_in:
+                if coordinator.state.battery_level is not None:
                     break
-            assert coordinator.state.connected
+            assert coordinator.state.connected and first.clock
     with connected(scale):
         await press(hass, entry)
+        assert abs(scale.clock - time.time()) < 5
+        assert coordinator.state.clock_wrong is False
         await asyncio.sleep(0.3)
         assert coordinator.state.connected is (mode == "live")
         assert await hass.config_entries.async_unload(entry.entry_id)
     if mode == "live":
         first.disconnect.assert_awaited()
-    msg = scale.sync_message
-    ts = struct.unpack_from("<I", msg, msg.index(bytes.fromhex("04000450")) + 4)[0]
-    assert abs(ts - time.time()) < 5
-    user = json.loads(msg[msg.index(b"{") :])["ud"][0]
-    assert (user["uid"], user["sex"], user["hi"], user["wt"]) == (1, 1, 175, 909)
-    assert coordinator.state.clock_wrong is False
 
 
 async def test_button_errors(hass: HomeAssistant) -> None:
     entry, coordinator = await setup(hass)
-    with pytest.raises(HomeAssistantError) as err:
-        await press(hass, entry)
-    assert err.value.translation_key == "clock_no_weight"
-
-    coordinator.restored_weights = {next(iter(entry.subentries)): 90.9}
     with (
         patch(COORD + "CLOCK_SYNC_TIMEOUT", 0.05),
         patch(COORD + "bluetooth.async_ble_device_from_address", return_value=None),
@@ -173,7 +151,7 @@ async def test_button_errors(hass: HomeAssistant) -> None:
     assert not coordinator._sync_pending
 
     scale = FakeScale(TOKEN)
-    scale.sync_code = -5
+    scale.property_code = -5
     with connected(scale):
         with pytest.raises(HomeAssistantError) as err:
             await press(hass, entry)
@@ -187,28 +165,30 @@ async def test_button_errors(hass: HomeAssistant) -> None:
     assert await hass.config_entries.async_unload(entry.entry_id)
 
 
-async def test_new_person_uses_unassigned_weigh_in(hass: HomeAssistant) -> None:
-    """The scale doesn't know a new person yet, so their first weigh-in belongs to no one."""
+async def test_battery(hass: HomeAssistant) -> None:
     entry, coordinator = await setup(hass)
-    coordinator._apply_records(parse_records(record(int(time.time()), 823, user=0)), fire=False)
-    assert coordinator.person_measurements == {}
-    scale = FakeScale(TOKEN)
-    with connected(scale):
-        await press(hass, entry)
-        await asyncio.sleep(0.2)
-    assert json.loads(scale.sync_message[scale.sync_message.index(b"{") :])["ud"][0]["wt"] == 823
+    assert hass.states.get(entity(hass, entry, "battery_low")).state == "unknown"
+    for level, state in ((0, "off"), (1, "on"), (2, "on"), (0, "off")):
+        scale = FakeScale(TOKEN)
+        scale.battery = level
+        await session_with(coordinator, scale)
+        await hass.async_block_till_done()
+        assert hass.states.get(entity(hass, entry, "battery_low")).state == state
     assert await hass.config_entries.async_unload(entry.entry_id)
 
 
-async def test_button_never_overwrites_several_profiles(hass: HomeAssistant) -> None:
-    entry, _ = await setup(hass, (("Dave", 1, "male"), ("Asia", 2, "female")))
-    with (
-        patch(COORD + "bluetooth.async_ble_device_from_address") as lookup,
-        pytest.raises(HomeAssistantError) as err,
-    ):
-        await press(hass, entry)
-    assert err.value.translation_key == "clock_many_persons"
-    lookup.assert_not_called()
+async def test_unsupported_scale_still_works(hass: HomeAssistant) -> None:
+    """Weigh-ins are read as before, and the scale isn't asked again at every login."""
+    entry, coordinator = await setup(hass)
+    scale = FakeScale(TOKEN)
+    scale.property_code = -4
+    scale.stored = record(int(time.time()))
+    await session_with(coordinator, scale)
+    assert coordinator.state.last_measurement.weight_kg == 90.9 and coordinator._read_due is None
+    assert sum(m[4] in (0x00, 0x02) for m in scale.app_in) == 2
+    again = FakeScale(TOKEN)
+    await session_with(coordinator, again)
+    assert again.clock is None
     assert await hass.config_entries.async_unload(entry.entry_id)
 
 
@@ -219,8 +199,10 @@ async def test_weigh_in_with_reset_clock_is_not_ignored(hass: HomeAssistant) -> 
     hass.bus.async_listen(EVENT_MEASUREMENT, events.append)
     now = int(dt_util.utcnow().timestamp())
 
-    async def read(stored: str) -> None:
+    async def read(stored: str, code: int = -4) -> None:
         scale = FakeScale(TOKEN)
+        scale.property_code = code
+        coordinator._next_clock_try = 0.0
         scale.stored = stored
         coordinator._read_due = 0.0
         with connected(scale):
@@ -253,8 +235,8 @@ async def test_weigh_in_with_reset_clock_is_not_ignored(hass: HomeAssistant) -> 
     await read(reset)
     assert coordinator.person_measurements[dave].weight_kg == 89.5
 
-    # With the clock right again, the sensor clears.
-    await read(reset + "_" + record(int(time.time()), 890, 9))
+    # Once the clock can be set, the sensor clears.
+    await read(reset + "_" + record(int(time.time()) + 5, 890, 9), code=0)
     assert coordinator.person_measurements[dave].weight_kg == 89.0
     assert hass.states.get(entity(hass, entry, "clock_wrong")).state == "off"
     assert await hass.config_entries.async_unload(entry.entry_id)

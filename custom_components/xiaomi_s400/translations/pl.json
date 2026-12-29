@@ -168,6 +168,9 @@
       },
       "clock_wrong": {
         "name": "Błędny zegar"
+      },
+      "battery_low": {
+        "name": "Bateria"
       }
     },
     "button": {
@@ -267,15 +270,6 @@
     }
   },
   "exceptions": {
-    "clock_no_person": {
-      "message": "Najpierw dodaj osobę: waga przyjmuje czas tylko razem z profilem użytkownika."
-    },
-    "clock_many_persons": {
-      "message": "Ustawianie zegara działa tylko przy jednej osobie, bo mogłoby nadpisać inne profile na wadze. Zamiast tego otwórz wagę w aplikacji Xiaomi Home."
-    },
-    "clock_no_weight": {
-      "message": "Waga tej osoby nie jest jeszcze znana. Najpierw zważ się raz."
-    },
     "clock_busy": {
       "message": "Zegar jest już ustawiany."
     },
